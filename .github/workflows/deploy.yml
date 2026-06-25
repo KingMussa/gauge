@@ -1,0 +1,36 @@
+name: Deploy Gauge to Supabase
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/functions/**"
+      - ".github/workflows/deploy.yml"
+
+jobs:
+  typecheck:
+    name: Type-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v1
+        with:
+          deno-version: v1.x
+      - name: Type-check the gauge function
+        run: deno check supabase/functions/gauge/index.ts
+
+  deploy:
+    name: Deploy gauge function
+    runs-on: ubuntu-latest
+    needs: typecheck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      # Deploys ONLY this bot's function to the shared Supabase project.
+      # Schema/migrations are owned by the main alfred repo — not run here.
+      - name: Deploy
+        run: supabase functions deploy gauge --project-ref ${{ secrets.SUPABASE_PROJECT_REF }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}

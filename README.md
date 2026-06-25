@@ -1,0 +1,80 @@
+# 🔧 Gauge — HVAC Foreman Bot
+
+Gauge is one of Dave's "mini minions" — a standalone Telegram bot for the **work
+side**: spec & submittal lookups, line sizing, code/OSHA questions, and jobsite
+notes. It lives in its **own repo** but shares **one Supabase brain** with the
+rest of the fleet (Alfred = money, Sensei = teacher).
+
+> **Model B — split repos, shared brain.** This repo owns Gauge's *code* and
+> *deploy*. It does **not** own the database schema — the shared tables
+> (`captures`, `conversation_memory`, `minion_updates`, `reference_docs`) are
+> owned by the main `alfred` repo. Gauge reads/writes them scoped to
+> `agent='gauge'`. See the alfred repo's `docs/MINIONS-ARCHITECTURE.md`.
+
+## What's here
+
+```
+supabase/functions/
+  gauge/index.ts        ← the Telegram webhook (this bot)
+  _shared/              ← Gauge's lean core (its OWN copy, no money modules)
+    minions/
+      gauge.ts          ← persona + commands
+      agent-core.ts     ← Opus tool-loop
+      store.ts          ← scoped memory + captures (agent='gauge')
+      types.ts
+    gauge-tools.ts      ← Gauge's OWN toolset (get_spec, web_search,
+                          search_memory, get_recent_jobsite, log_jobsite)
+    web.ts ai.ts cost.ts embeddings.ts memory.ts
+```
+
+## Commands
+- `/spec <what>` — pull a fitting/valve/pipe spec from the reference DB
+- `/jobsite <note>` — log a field note
+- `/recent` — recent jobsite notes
+- `/help`
+- …or just talk to it (line sizing, code/OSHA, install Q&A via Opus + web search)
+
+## First-time setup
+
+It deploys to the **shared** Supabase project (`rwhfueaclqcunnoraaix`). The
+`GAUGE_*` secrets are already set there from the original fleet activation.
+
+1. **Create the GitHub repo** `KingMussa/gauge` (empty, no README).
+2. **Push this code:**
+   ```bash
+   cd gauge-repo
+   git remote add origin https://github.com/KingMussa/gauge.git
+   git push -u origin main
+   ```
+3. **Add the CI secrets** in the new repo → Settings → Secrets → Actions:
+   - `SUPABASE_ACCESS_TOKEN` (same value as the alfred repo)
+   - `SUPABASE_PROJECT_REF` = `rwhfueaclqcunnoraaix`
+   (No DB password needed — this repo doesn't run migrations.)
+4. **Let it deploy** (push to `main` triggers the Action) — it deploys a NEW
+   edge function `gauge` to the shared project.
+5. **Repoint the Telegram webhook** from the old multiplexed endpoint to this
+   bot's own function (run on your laptop — replace `<TOKEN>`/`<SECRET>` with the
+   values already in Supabase secrets):
+   ```bash
+   curl "https://api.telegram.org/bot<GAUGE_BOT_TOKEN>/setWebhook" \
+     -d "url=https://rwhfueaclqcunnoraaix.supabase.co/functions/v1/gauge" \
+     -d "secret_token=<GAUGE_WEBHOOK_SECRET>" \
+     -d "drop_pending_updates=true"
+   ```
+6. **Test:** text Gauge `/help`, then `/spec 2" copper coupling 150lb`.
+
+## Runtime secrets (already set in the shared Supabase project)
+`GAUGE_BOT_TOKEN`, `GAUGE_CHAT_ID`, `GAUGE_WEBHOOK_SECRET`,
+plus the shared `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `SUPABASE_URL`,
+`SUPABASE_SERVICE_ROLE_KEY`.
+
+## Cleanup in the alfred repo (after this is live)
+Once Gauge runs from here, remove it from the monorepo so there's one owner:
+delete `_shared/minions/gauge.ts` + the `gauge` entry from `registry.ts`/`brains.ts`
+(leave the generic `minion` function for Sensei). Gauge's data stays — it's in
+the shared DB, not the repo.
+
+## Notes
+- Blueprint **photo** reads are not wired yet (text-first) — that's the next build.
+- This is a fully independent codebase: change/add Gauge features here freely
+  without any risk to Alfred or Sensei.

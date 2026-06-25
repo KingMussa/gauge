@@ -1,0 +1,7 @@
+project_id = "rwhfueaclqcunnoraaix"
+
+# Telegram posts to this webhook with no Supabase JWT — it authenticates with
+# GAUGE_WEBHOOK_SECRET (the X-Telegram-Bot-Api-Secret-Token header), so JWT
+# verification MUST be off or every delivery is rejected with 401.
+[functions.gauge]
+verify_jwt = false
