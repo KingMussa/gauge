@@ -33,6 +33,10 @@ interface GaugeIndex {
   entries: IndexEntry[];
 }
 
+interface MetadataManifest {
+  entries?: Partial<IndexEntry>[];
+}
+
 // ============================================================================
 // CONFIG
 // ============================================================================
@@ -48,6 +52,11 @@ if (!BUCKET_NAME || !ACCOUNT_ID || !API_TOKEN) {
 
 const API_BASE = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(ACCOUNT_ID)}/r2/buckets/${encodeURIComponent(BUCKET_NAME)}/objects`;
 const AUTH_HEADERS = { Authorization: `Bearer ${API_TOKEN}` };
+const METADATA_MANIFEST_KEY = 'rn04/metadata/photo-manifest.json';
+
+function objectUrl(key: string): string {
+  return `${API_BASE}/${key.split('/').map(encodeURIComponent).join('/')}`;
+}
 
 // ============================================================================
 // R2 LIST + INDEX BUILDER
@@ -70,7 +79,10 @@ async function listR2Objects(prefix = '', cursor = ''): Promise<any[]> {
     result_info?: { cursor?: string; is_truncated?: boolean };
   };
   const objects = (payload.result || [])
-    .filter((object) => object.key && object.key !== 'gauge-index.json' && !object.key.endsWith('/'))
+    .filter((object) => object.key &&
+      object.key !== 'gauge-index.json' &&
+      object.key !== METADATA_MANIFEST_KEY &&
+      !object.key.endsWith('/'))
     .map((object) => ({
       key: object.key as string,
       size: object.size || 0,
@@ -83,6 +95,18 @@ async function listR2Objects(prefix = '', cursor = ''): Promise<any[]> {
   }
 
   return objects;
+}
+
+async function loadMetadataManifest(): Promise<Map<string, Partial<IndexEntry>>> {
+  const res = await fetch(objectUrl(METADATA_MANIFEST_KEY), { headers: AUTH_HEADERS });
+  if (res.status === 404) return new Map();
+  if (!res.ok) throw new Error(`R2 manifest read failed: ${res.status} ${await res.text()}`);
+
+  const manifest = await res.json() as MetadataManifest;
+  const entries = Array.isArray(manifest.entries) ? manifest.entries : [];
+  return new Map(entries
+    .filter((entry): entry is Partial<IndexEntry> & { path: string } => typeof entry.path === 'string')
+    .map((entry) => [entry.path, entry]));
 }
 
 // ============================================================================
@@ -150,13 +174,19 @@ async function buildIndex(): Promise<void> {
 
   const objects = await listR2Objects();
   console.log(`📦 Found ${objects.length} objects`);
+  const metadataByPath = await loadMetadataManifest();
+  console.log(`🧾 Loaded ${metadataByPath.size} metadata records`);
 
   const entries: IndexEntry[] = [];
   const categoryCounts: Record<string, number> = {};
 
   for (const obj of objects) {
-    const { category, title, tags } = classifyDocument(obj.key);
-    const summary = generateSummary(obj.key, category, obj.size);
+    const classified = classifyDocument(obj.key);
+    const metadata = metadataByPath.get(obj.key);
+    const category = metadata?.category || classified.category;
+    const title = metadata?.title?.trim() || classified.title;
+    const tags = [...new Set([...classified.tags, ...(metadata?.tags || [])])];
+    const summary = metadata?.summary?.trim() || generateSummary(obj.key, category, obj.size);
 
     entries.push({
       path: obj.key,
@@ -164,8 +194,8 @@ async function buildIndex(): Promise<void> {
       summary,
       tags,
       category,
-      last_modified: obj.modified,
-      size_bytes: obj.size,
+      last_modified: metadata?.last_modified || obj.modified,
+      size_bytes: metadata?.size_bytes ?? obj.size,
     });
 
     categoryCounts[category] = (categoryCounts[category] || 0) + 1;
@@ -182,7 +212,7 @@ async function buildIndex(): Promise<void> {
   const indexKey = 'gauge-index.json';
   const indexBody = JSON.stringify(index, null, 2);
 
-  const putUrl = `${API_BASE}/${indexKey}`;
+  const putUrl = objectUrl(indexKey);
   const putRes = await fetch(putUrl, {
     method: 'PUT',
     headers: {
