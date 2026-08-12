@@ -9,10 +9,10 @@ const env = {
   TELEGRAM_CHAT_ID: '1234',
   SUPABASE_URL: 'https://example.supabase.co',
   SUPABASE_SERVICE_KEY: 'test-service-key',
-  R2_BUCKET_NAME: 'gauge-corpus',
-  R2_ACCESS_KEY_ID: 'test-access-key',
-  R2_SECRET_ACCESS_KEY: 'test-secret-key',
-  R2_ENDPOINT: 'https://example.r2.cloudflarestorage.com',
+  GAUGE_CORPUS: {
+    get: async () => null,
+    list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
+  } as unknown as R2Bucket,
   GAUGE_CONTEXT: '{}',
 };
 

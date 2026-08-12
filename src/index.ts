@@ -4,7 +4,6 @@
 // Bigger Brain: Calculator + Knowledge Fusion + Context Engine
 // ============================================================================
 
-import { AwsClient } from 'aws4fetch';
 import { GaugeCalculator, type CalcResult } from './brains/calculator';
 
 // ============================================================================
@@ -17,10 +16,7 @@ interface Env {
   TELEGRAM_CHAT_ID: string;
   SUPABASE_URL: string;
   SUPABASE_SERVICE_KEY: string;
-  R2_BUCKET_NAME: string;
-  R2_ACCESS_KEY_ID: string;
-  R2_SECRET_ACCESS_KEY: string;
-  R2_ENDPOINT: string;
+  GAUGE_CORPUS: R2Bucket;
   GAUGE_CONTEXT: string;  // JSON string: {user, project, trade, sop_prefix}
 }
 
@@ -122,22 +118,12 @@ export function buildRankedSearchQuery(query: string): string {
 class KnowledgeFusion {
   private supabaseUrl: string;
   private supabaseKey: string;
-  private r2Config: { bucket: string; endpoint: string };
-  private r2Client: AwsClient;
+  private r2: R2Bucket;
 
   constructor(env: Env) {
     this.supabaseUrl = env.SUPABASE_URL;
     this.supabaseKey = env.SUPABASE_SERVICE_KEY;
-    this.r2Config = {
-      bucket: env.R2_BUCKET_NAME,
-      endpoint: env.R2_ENDPOINT.replace(/\/+$/, ''),
-    };
-    this.r2Client = new AwsClient({
-      accessKeyId: env.R2_ACCESS_KEY_ID,
-      secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-      service: 's3',
-      region: 'auto',
-    });
+    this.r2 = env.GAUGE_CORPUS;
   }
 
   /**
@@ -198,11 +184,10 @@ class KnowledgeFusion {
 
     try {
       // Try to fetch pre-built index
-      const indexUrl = `${this.r2Config.endpoint}/${encodeURIComponent(this.r2Config.bucket)}/gauge-index.json`;
-      const indexRes = await this.r2Client.fetch(indexUrl);
+      const indexObject = await this.r2.get('gauge-index.json');
 
-      if (indexRes.ok) {
-        const payload: unknown = await indexRes.json();
+      if (indexObject) {
+        const payload: unknown = await indexObject.json();
         const entries = Array.isArray(payload)
           ? payload
           : (payload && typeof payload === 'object' && Array.isArray((payload as GaugeIndex).entries)
@@ -259,26 +244,17 @@ class KnowledgeFusion {
     const q = query.toLowerCase();
 
     for (const prefix of prefixes) {
-      const listUrl = new URL(`${this.r2Config.endpoint}/${encodeURIComponent(this.r2Config.bucket)}`);
-      listUrl.searchParams.set('list-type', '2');
-      listUrl.searchParams.set('prefix', prefix);
-      listUrl.searchParams.set('max-keys', limit.toString());
       try {
-        const res = await this.r2Client.fetch(listUrl.toString());
-        if (!res.ok) continue;
-        const xml = await res.text();
-        // Parse XML for Keys (simplified — in production use proper XML parser)
-        const keys = xml.match(/<Key>([^<]+)<\/Key>/g) || [];
-
-        for (const keyXml of keys) {
-          const key = keyXml.replace(/<\/?Key>/g, '');
+        const listing = await this.r2.list({ prefix, limit });
+        for (const object of listing.objects) {
+          const key = object.key;
           if (key.toLowerCase().includes(q) ||
               key.toLowerCase().includes(context.project.toLowerCase())) {
             results.push({
               title: key.split('/').pop() || key,
               content: 'Raw document in gauge-corpus',
               source: key,
-              revision: 'unknown',
+              revision: object.uploaded.toISOString(),
               store: 'r2',
               relevance: key.includes('rn04') ? 2.0 : 1.0,
             });
