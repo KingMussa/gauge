@@ -4,8 +4,6 @@
 // Run this locally or as a cron job to keep index fresh
 // ============================================================================
 
-import { AwsClient } from 'aws4fetch';
-
 /**
  * This script builds gauge-index.json in your R2 bucket.
  * The Gauge worker reads this index for fast R2 document search.
@@ -14,8 +12,8 @@ import { AwsClient } from 'aws4fetch';
  *   npx tsx build-gauge-index.ts
  *
  * Requirements:
- *   - R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT, R2_BUCKET_NAME in env
- *   - Or pass via .env file
+ *   - CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in env
+ *   - R2_BUCKET_NAME is optional and defaults to gauge-corpus
  */
 
 interface IndexEntry {
@@ -39,80 +37,52 @@ interface GaugeIndex {
 // CONFIG
 // ============================================================================
 
-const BUCKET_NAME = process.env.R2_BUCKET_NAME || '';
-const ENDPOINT = (process.env.R2_ENDPOINT || '').replace(/\/+$/, '');
-const ACCESS_KEY = process.env.R2_ACCESS_KEY_ID || '';
-const SECRET_KEY = process.env.R2_SECRET_ACCESS_KEY || '';
+const BUCKET_NAME = process.env.R2_BUCKET_NAME || 'gauge-corpus';
+const ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID || '';
+const API_TOKEN = process.env.CLOUDFLARE_API_TOKEN || '';
 
-if (!BUCKET_NAME || !ENDPOINT || !ACCESS_KEY || !SECRET_KEY) {
-  console.error('Missing R2 credentials. Set env vars or .env file.');
+if (!BUCKET_NAME || !ACCOUNT_ID || !API_TOKEN) {
+  console.error('Missing Cloudflare credentials. Set CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and R2_BUCKET_NAME.');
   process.exit(1);
 }
 
-const r2 = new AwsClient({
-  accessKeyId: ACCESS_KEY,
-  secretAccessKey: SECRET_KEY,
-  service: 's3',
-  region: 'auto',
-});
+const API_BASE = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(ACCOUNT_ID)}/r2/buckets/${encodeURIComponent(BUCKET_NAME)}/objects`;
+const AUTH_HEADERS = { Authorization: `Bearer ${API_TOKEN}` };
 
 // ============================================================================
 // R2 LIST + INDEX BUILDER
 // ============================================================================
 
-async function listR2Objects(prefix = '', continuationToken = ''): Promise<any[]> {
-  const url = new URL(`${ENDPOINT}/${encodeURIComponent(BUCKET_NAME)}`);
-  url.searchParams.set('list-type', '2');
+async function listR2Objects(prefix = '', cursor = ''): Promise<any[]> {
+  const url = new URL(API_BASE);
+  url.searchParams.set('per_page', '1000');
   if (prefix) url.searchParams.set('prefix', prefix);
-  if (continuationToken) url.searchParams.set('continuation-token', continuationToken);
+  if (cursor) url.searchParams.set('cursor', cursor);
 
-  const res = await r2.fetch(url.toString());
+  const res = await fetch(url, { headers: AUTH_HEADERS });
 
   if (!res.ok) {
     throw new Error(`R2 list failed: ${res.status} ${await res.text()}`);
   }
 
-  const xml = await res.text();
-  const objects = parseS3ListXml(xml);
+  const payload = await res.json() as {
+    result?: Array<{ key?: string; size?: number; last_modified?: string }>;
+    result_info?: { cursor?: string; is_truncated?: boolean };
+  };
+  const objects = (payload.result || [])
+    .filter((object) => object.key && object.key !== 'gauge-index.json' && !object.key.endsWith('/'))
+    .map((object) => ({
+      key: object.key as string,
+      size: object.size || 0,
+      modified: object.last_modified || '',
+    }));
 
-  // Check for more pages
-  const isTruncated = xml.includes('<IsTruncated>true</IsTruncated>');
-  if (isTruncated) {
-    const nextToken = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/)?.[1];
-    if (nextToken) {
-      const more = await listR2Objects(prefix, nextToken);
-      return [...objects, ...more];
-    }
+  const nextCursor = payload.result_info?.cursor || '';
+  if (payload.result_info?.is_truncated && nextCursor) {
+    return [...objects, ...await listR2Objects(prefix, nextCursor)];
   }
 
   return objects;
-}
-
-function parseS3ListXml(xml: string): any[] {
-  const objects: any[] = [];
-  const contentsMatches = xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g);
-
-  for (const match of contentsMatches) {
-    const content = match[1];
-    const key = decodeXml(content.match(/<Key>([^<]+)<\/Key>/)?.[1] || '');
-    const size = parseInt(content.match(/<Size>(\d+)<\/Size>/)?.[1] || '0');
-    const modified = content.match(/<LastModified>([^<]+)<\/LastModified>/)?.[1] || '';
-
-    if (key && key !== 'gauge-index.json' && !key.endsWith('/')) {
-      objects.push({ key, size, modified });
-    }
-  }
-
-  return objects;
-}
-
-function decodeXml(value: string): string {
-  return value
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
 }
 
 // ============================================================================
@@ -212,10 +182,11 @@ async function buildIndex(): Promise<void> {
   const indexKey = 'gauge-index.json';
   const indexBody = JSON.stringify(index, null, 2);
 
-  const putUrl = `${ENDPOINT}/${encodeURIComponent(BUCKET_NAME)}/${indexKey}`;
-  const putRes = await r2.fetch(putUrl, {
+  const putUrl = `${API_BASE}/${indexKey}`;
+  const putRes = await fetch(putUrl, {
     method: 'PUT',
     headers: {
+      ...AUTH_HEADERS,
       'Content-Type': 'application/json',
     },
     body: indexBody,

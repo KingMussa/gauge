@@ -18,7 +18,5 @@
     "typescript": "^5.5.0",
     "wrangler": "^4.121.0"
   },
-  "dependencies": {
-    "aws4fetch": "^1.0.20"
-  }
+  "dependencies": {}
 }
