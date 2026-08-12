@@ -1,0 +1,24 @@
+{
+  "name": "gauge-worker",
+  "version": "1.0.0",
+  "description": "Mayhem OS Gauge Bot — Field Intelligence + Calculation Engine",
+  "main": "src/index.ts",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "build-index": "tsx build-gauge-index.ts",
+    "test": "tsx --test src/brains/calculator.test.ts src/index.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260804.1",
+    "@types/node": "^26.2.0",
+    "tsx": "^4.16.0",
+    "typescript": "^5.5.0",
+    "wrangler": "^4.121.0"
+  },
+  "dependencies": {
+    "aws4fetch": "^1.0.20"
+  }
+}
