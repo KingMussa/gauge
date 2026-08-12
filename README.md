@@ -5,6 +5,44 @@ side**: spec & submittal lookups, line sizing, code/OSHA questions, and jobsite
 notes. It lives in its **own repo** but shares **one Supabase brain** with the
 rest of the fleet (Alfred = money, Sensei = teacher).
 
+## Cloudflare three-brain worker
+
+The next Gauge runtime lives at `src/index.ts` and combines:
+
+1. Embedded pipe/HVAC/torque calculations that keep working offline.
+2. The governed `gauge_reference_search` Supabase RPC.
+3. A signed R2 `gauge-corpus/gauge-index.json` document index.
+
+The existing `supabase/functions/gauge` implementation remains the live rollback
+path until the Cloudflare Worker passes health, command, knowledge, and webhook
+smoke tests. Telegram must not be repointed before those gates pass.
+
+The Worker verifies both Telegram's webhook secret header and Dave's chat ID.
+Runtime secrets are never committed. Local R2 indexing reads the four variables
+shown in `.env.example`.
+
+### Local verification
+
+```bash
+npm ci
+npm test
+npm run typecheck
+npx wrangler deploy --dry-run
+```
+
+### Production sequence
+
+1. Enable R2 in the Cloudflare dashboard and create `gauge-corpus`.
+2. Create an R2 S3 API token scoped to that bucket.
+3. Build `gauge-index.json` locally with `npm run build-index`.
+4. Set the nine Worker secrets listed in `wrangler.toml`.
+5. Merge reviewed code and dispatch `Deploy Gauge Worker` in GitHub Actions.
+6. Smoke-test the Worker URL before switching Telegram with the same webhook secret.
+
+The Cloudflare deploy workflow is intentionally manual. It requires repository
+secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; pushing code alone
+cannot cut over the bot.
+
 > **Model B — split repos, shared brain.** This repo owns Gauge's *code* and
 > *deploy*. It does **not** own the database schema — the shared tables
 > (`captures`, `conversation_memory`, `minion_updates`, `reference_docs`) are
