@@ -1,0 +1,55 @@
+#!/bin/bash
+# Gauge's narrow, repo-aware implementation of the canonical fleet ship contract.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="KingMussa/gauge"
+fail() { echo "Gauge release blocked: $*" >&2; exit 1; }
+[[ "${1:-}" == ship ]] || fail 'only: scripts/fleet ship "message" -- <exact owned paths>'
+shift
+MESSAGE="${1:-}"; [[ -n "$MESSAGE" ]] || fail 'a commit message is required'; shift
+[[ "${1:-}" == -- ]] || fail 'name exact paths after --'; shift
+[[ $# -gt 0 ]] || fail 'at least one exact path is required'
+PATHS=("$@")
+for path in "${PATHS[@]}"; do
+  case "$path" in
+    src/index.ts|src/index.test.ts|src/batfield.ts|src/batfield.test.ts|README.md|docs/BATFIELD-CAPTURE.md|package.json|package-lock.json|wrangler.toml|scripts/fleet|scripts/tests/fleet_test.py|.github/workflows/deploy-worker.yml|.github/workflows/worker-ci.yml) ;;
+    *) fail "path is outside this reviewed Gauge release scope: $path";;
+  esac
+  [[ -f "$ROOT/$path" && ! -L "$ROOT/$path" ]] || fail "expected a regular owned file: $path"
+done
+REMOTE="$(git -C "$ROOT" remote get-url origin)"
+[[ "$REMOTE" == 'https://github.com/KingMussa/gauge.git' || "$REMOTE" == 'git@github.com:KingMussa/gauge.git' ]] || fail 'origin is not KingMussa/gauge'
+# Reject foreign dirty files, including previously staged work. Never hide or sweep it.
+python3 - "$ROOT" "${PATHS[@]}" <<'PY'
+import subprocess,sys
+root,*owned=sys.argv[1:]
+raw=subprocess.check_output(['git','-C',root,'status','--porcelain=v1','-z','--untracked-files=all'])
+entries=raw.split(b'\0'); index=0
+while index < len(entries):
+    entry=entries[index];index+=1
+    if not entry:continue
+    status,path=entry[:2].decode(),entry[3:].decode()
+    if 'R' in status or 'C' in status:
+        raise SystemExit('Gauge release blocked: review renamed/copied files separately')
+    if path not in owned:
+        raise SystemExit('Gauge release blocked: foreign dirty path is not in this release: '+path)
+PY
+git -C "$ROOT" fetch origin main
+BASE="$(git -C "$ROOT" rev-parse origin/main)"
+HEAD_SHA="$(git -C "$ROOT" rev-parse HEAD)"
+[[ "$HEAD_SHA" == "$BASE" ]] || fail 'this branch contains unreviewed/unpushed history; reconcile it with current origin/main first'
+git -C "$ROOT" add -- "${PATHS[@]}"
+if ! git -C "$ROOT" diff --cached --quiet -- "${PATHS[@]}"; then
+  git -C "$ROOT" commit -m "$MESSAGE" -- "${PATHS[@]}"
+fi
+SHA="$(git -C "$ROOT" rev-parse HEAD)"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail 'cannot identify the reviewed commit'
+# A normal push can only fast-forward main; no force or webhook changes exist here.
+git -C "$ROOT" push origin HEAD:main
+REMOTE_SHA="$(git -C "$ROOT" ls-remote origin refs/heads/main | awk 'NR==1 {print $1}')"
+[[ "$REMOTE_SHA" == "$SHA" ]] || fail 'main changed after the push; do not deploy an unreviewed replacement'
+# The dedicated Alfred Fleet lane owns the existing Cloudflare credential.
+# It checks out this public Gauge SHA and stamps that same SHA on the Worker.
+# This is explicit routing, never a fallback to Alfred site or bot workflows.
+gh workflow run deploy-gauge-worker.yml --repo KingMussa/alfred --ref main -f "source_sha=$SHA"
+echo "Gauge release dispatched through Alfred Fleet for reviewed Gauge SHA $SHA. Verify deploy-gauge-worker.yml and /batfield-health."

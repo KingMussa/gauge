@@ -1,13 +1,13 @@
 {
   "name": "gauge-worker",
   "version": "1.0.0",
-  "description": "Mayhem OS Gauge Bot — Field Intelligence + Calculation Engine",
+  "description": "Mayhem OS Gauge Bot \u2014 Field Intelligence + Calculation Engine",
   "main": "src/index.ts",
   "scripts": {
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
     "build-index": "tsx build-gauge-index.ts",
-    "test": "tsx --test src/brains/calculator.test.ts src/index.test.ts",
+    "test": "tsx --test src/brains/calculator.test.ts src/index.test.ts src/batfield.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && wrangler deploy --dry-run"
   },

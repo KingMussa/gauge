@@ -5,12 +5,14 @@
 // ============================================================================
 
 import { GaugeCalculator, type CalcResult } from './brains/calculator';
+import { forwardBatField, isBatFieldCapture, readTelegramUpdate } from './batfield';
 
 // ============================================================================
 // CONFIG & SECRETS (from wrangler env)
 // ============================================================================
 
 interface Env {
+  DEPLOYED_SHA?: string;
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_WEBHOOK_SECRET: string;
   TELEGRAM_CHAT_ID: string;
@@ -31,7 +33,7 @@ class TelegramAPI {
     this.token = token;
   }
 
-  async sendMessage(chatId: number, text: string, options?: any): Promise<Response> {
+  async sendMessage(chatId: number, text: string, options?: any, transport?: {signal?: AbortSignal; redirect?: RequestRedirect}): Promise<Response> {
     const url = `https://api.telegram.org/bot${this.token}/sendMessage`;
     const body = {
       chat_id: chatId,
@@ -41,6 +43,7 @@ class TelegramAPI {
     };
 
     const response = await fetch(url, {
+      ...transport,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -474,6 +477,9 @@ class ResponseFormatter {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     // Health check
+    if (request.method === 'GET' && new URL(request.url).pathname === '/batfield-health') {
+      return Response.json({capability:'batfield-capture-v1',deployed_sha:env.DEPLOYED_SHA ?? 'unversioned'},{headers:{'Cache-Control':'no-store'}});
+    }
     if (request.method === 'GET') {
       return new Response('GAUGE ONLINE — Mayhem OS Field Intelligence', { status: 200 });
     }
@@ -492,12 +498,19 @@ export default {
     const knowledge = new KnowledgeFusion(env);
     const context = contextEngine.getContext();
 
+    let parsed: Awaited<ReturnType<typeof readTelegramUpdate>>;
+    try { parsed = await readTelegramUpdate(request); }
+    catch { return new Response('Invalid or oversized Telegram update',{status:400}); }
     try {
-      const update = await request.json() as any;
+      const {update,raw} = parsed;
+      if (isBatFieldCapture(update)) {
+        return await forwardBatField(update,raw,env,(chatId,reply) => telegram.sendMessage(chatId,reply,{parse_mode:undefined},{signal:AbortSignal.timeout(25_000),redirect:'error'}));
+      }
       const message = update.message;
       if (!message?.text) return new Response('OK');
 
-      const chatId = message.chat.id;
+      const chatId = message.chat?.id;
+      if (typeof chatId !== 'number') return new Response('OK');
       if (String(chatId) !== String(env.TELEGRAM_CHAT_ID)) {
         return new Response('OK');
       }

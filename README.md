@@ -31,17 +31,33 @@ npm run typecheck
 npx wrangler deploy --dry-run
 ```
 
+### BatField phone capture
+
+Explicit `/bf` or `/batfield` messages and photo captions are forwarded to the
+private `batfield-ingest` function, then acknowledged with a plain-text receipt.
+The Worker retains its current calculator and reference-search behavior for all
+other text. Capture routing requires the existing webhook secret, Dave's private
+chat, Dave as sender, and a non-bot sender. The private ingest function must be
+shipped and verified before deploying this forwarding capability.
+
+Read `docs/BATFIELD-CAPTURE.md` for the release contract and recovery behavior.
+The read-only `/batfield-health` endpoint reports the deployed capability and
+exact source SHA; `/` retains its existing health response.
+
 ### Production sequence
 
 1. Enable R2 in the Cloudflare dashboard and create `gauge-corpus`.
 2. Build `gauge-index.json` locally with `npm run build-index`.
 3. Set the four Worker secrets listed in `wrangler.toml`.
-4. Merge reviewed code and dispatch `Deploy Gauge Worker` in GitHub Actions.
+4. Ship reviewed exact paths through this repo’s `scripts/fleet ship "message" -- <paths>`. It dispatches the dedicated `deploy-gauge-worker.yml` workflow in the central `KingMussa/alfred` Fleet repository with the exact reviewed Gauge SHA.
 5. Smoke-test the Worker URL before switching Telegram with the same webhook secret.
 
-The Cloudflare deploy workflow is intentionally manual. It requires repository
-secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; pushing code alone
-cannot cut over the bot.
+The canonical Cloudflare deployment is intentionally manual and runs through
+Alfred Fleet’s existing deployment credential. Gauge’s public repository keeps
+its source and tests; it does not need a new Cloudflare token or copied secret.
+The older Gauge-local `deploy-worker.yml` workflow is retained as historical
+configuration, not the current shipping lane. Pushing code alone does not deploy
+the Worker or repoint Telegram.
 
 > **Model B — split repos, shared brain.** This repo owns Gauge's *code* and
 > *deploy*. It does **not** own the database schema — the shared tables
