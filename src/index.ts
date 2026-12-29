@@ -1,10 +1,11 @@
 // ============================================================================
 // GAUGE BOT CORE
 // Mayhem OS — Telegram Bot Worker (Cloudflare)
-// Bigger Brain: Calculator + Knowledge Fusion + Context Engine
+// Pipe math and document search here; everything else goes to the AI brain
 // ============================================================================
 
 import { GaugeCalculator, type CalcResult } from './brains/calculator';
+import { askBrain, startsAsCalculation, torqueQuestion } from './brain';
 import { forwardBatField, isBatFieldCapture, readTelegramUpdate } from './batfield';
 
 // ============================================================================
@@ -439,33 +440,32 @@ class ResponseFormatter {
 
   static formatHelp(): string {
     return [
-      `🎯 *GAUGE — FIELD INTELLIGENCE*`,
-      `Mayhem OS | Bigger Brain Mode`,
+      `🔧 *GAUGE*`,
       ``,
-      `*CALCULATION COMMANDS:*`,
-      `  /offset <rise> <run> [angle] — Pipe offset travel`,
-      `  /rolling <rise> <run> <roll> [angle] — 3D rolling offset`,
-      `  /takeout <dia> <fitting> — Fitting center-to-end`,
-      `  /convert <val> <unit> <to> — Unit conversion`,
-      `  /torque <bolt> <grade> — Bolt torque spec`,
-      `  /flange <nps> <class> — Flange torque approx`,
+      `Just ask. Type a question, or send a print as a photo or PDF.`,
+      `  "hydro test hold time?"`,
+      `  "line size for 12 tons of 410A at 50 ft?"`,
       ``,
-      `*KNOWLEDGE COMMANDS:*`,
-      `  /g <query> — General search (both stores)`,
-      `  /sop <topic> — ACCO SOPs only`,
-      `  /rn04 <topic> — RNO4 project docs only`,
-      `  /ref <topic> — Universal trades reference only`,
+      `*PIPE MATH* (instant):`,
+      `  /offset <rise> <run> [angle]`,
+      `  /rolling <rise> <run> <roll> [angle]`,
+      `  /takeout <size> <90|45|tee|cap> (butt-weld)`,
+      `  /convert <value> <unit> <to>`,
       ``,
-      `*NATURAL LANGUAGE:*`,
-      `  Just type your question. Gauge detects intent.`,
-      `  Examples:`,
-      `    "what's the takeout for a 6 inch 90"`,
-      `    "convert 45 psi to feet of head"`,
-      `    "ACCO torque spec for 6 inch flange class 300"`,
-      `    "RNO4 chilled water valve tagging"`,
+      `*LOOK IT UP:*`,
+      `  /spec <what> — fitting, valve or pipe spec`,
+      `  /torque <bolt> <grade> — sourced values only`,
+      `  /flange <size> <class> — sourced values only`,
+      `  /acco <what> — field library`,
+      `  /doc <link> — read a spec sheet or manual`,
+      `  /g, /sop, /rn04, /ref <topic> — raw document search`,
       ``,
-      `*RULE:* No source, no answer. Every knowledge reply is cited.`,
-      `*OFFLINE:* Calculations work without internet. Knowledge needs connection.`,
+      `*ON THE JOB:*`,
+      `  /punch — punch list`,
+      `  /jobsite <note> — save a field note`,
+      `  /bf — BatField hours, materials and reports`,
+      `  /fieldplan <task> — job checklist`,
+      `  /resume <posting> — tailor your resume`,
     ].join('\n');
   }
 }
@@ -473,6 +473,8 @@ class ResponseFormatter {
 // ============================================================================
 // MAIN HANDLER
 // ============================================================================
+
+const BRAIN_DOWN = "⚠️ Gauge's brain isn't answering right now. Pipe math still works. Try again in a few minutes.";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -507,16 +509,27 @@ export default {
         return await forwardBatField(update,raw,env,(chatId,reply) => telegram.sendMessage(chatId,reply,{parse_mode:undefined},{signal:AbortSignal.timeout(25_000),redirect:'error'}));
       }
       const message = update.message;
-      if (!message?.text) return new Response('OK');
-
-      const chatId = message.chat?.id;
+      const chatId = message?.chat?.id;
       if (typeof chatId !== 'number') return new Response('OK');
       if (String(chatId) !== String(env.TELEGRAM_CHAT_ID)) {
+        return new Response('OK');
+      }
+      // Prints, PDFs and voice notes go straight to the brain.
+      if (!message?.text) {
+        if (!await askBrain(update, env)) await telegram.sendMessage(chatId, BRAIN_DOWN);
         return new Response('OK');
       }
       const text = message.text.trim();
       const command = text.split(' ')[0].toLowerCase();
       const args = text.slice(command.length).trim();
+
+      // Ask the brain; if it can't be reached, show what the library has.
+      const answer = async (question: string, searchTerms: string) => {
+        if (await askBrain({ ...update, message: { ...message, text: question } }, env)) return;
+        await telegram.sendMessage(chatId, BRAIN_DOWN);
+        const results = await knowledge.search(searchTerms, context, 3);
+        if (results.length) await telegram.sendMessage(chatId, ResponseFormatter.formatKnowledge(results, searchTerms, context));
+      };
 
       // Route by command
       switch (command) {
@@ -528,9 +541,7 @@ export default {
         case '/offset':
         case '/rolling':
         case '/takeout':
-        case '/convert':
-        case '/torque':
-        case '/flange': {
+        case '/convert': {
           // Pass to calculator with command prefix
           const calcResult = GaugeCalculator.route(text);
           if (calcResult.result) {
@@ -571,21 +582,22 @@ export default {
           break;
         }
 
+        case '/torque':
+        case '/flange': {
+          if (!args) {
+            await telegram.sendMessage(chatId, command === '/torque' ? 'Usage: /torque <bolt> <grade>' : 'Usage: /flange <size> <class>');
+            break;
+          }
+          await answer(torqueQuestion(command, args), args);
+          break;
+        }
+
         default: {
-          // Natural language — try calculator first, then knowledge
-          const calcResult = GaugeCalculator.route(text);
-
-          if (calcResult.result && calcResult.type !== 'unknown') {
-            // It's a math question
-            await telegram.sendMessage(chatId, ResponseFormatter.formatCalculation(calcResult.result, context));
-          } else if (calcResult.type === 'error') {
-            await telegram.sendMessage(chatId, `⚠️ ${calcResult.error || 'Invalid input. See /help'}`);
+          const calculation = startsAsCalculation(text) ? GaugeCalculator.route(text).result : undefined;
+          if (calculation) {
+            await telegram.sendMessage(chatId, ResponseFormatter.formatCalculation(calculation, context));
           } else {
-            // It's a knowledge question
-            await telegram.sendMessage(chatId, `🔍 Searching: "${text}"...`);
-
-            const results = await knowledge.search(text, context, 3);
-            await telegram.sendMessage(chatId, ResponseFormatter.formatKnowledge(results, text, context));
+            await answer(text, text);
           }
           break;
         }
