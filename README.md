@@ -9,9 +9,16 @@ rest of the fleet (Alfred = money, Sensei = teacher).
 
 The next Gauge runtime lives at `src/index.ts` and combines:
 
-1. Embedded pipe/HVAC/torque calculations that keep working offline.
+1. Embedded pipe and HVAC calculations. Fitting takeouts are ASME B16.9 butt-weld dimensions.
 2. The governed `gauge_reference_search` Supabase RPC.
 3. A native R2 `gauge-corpus/gauge-index.json` document index.
+
+Everything else (questions, prints, PDFs, voice notes and other commands) goes to
+Gauge's AI brain, the `minion?bot=gauge` function in the `alfred` repo, which
+sends its own reply. The Worker's `TELEGRAM_WEBHOOK_SECRET` must therefore match
+the brain's `GAUGE_WEBHOOK_SECRET`. If the brain can't be reached, the Worker says
+so and shows the closest library match. Torque questions always go to the brain,
+because a torque value needs a source.
 
 The existing `supabase/functions/gauge` implementation remains the live rollback
 path until the Cloudflare Worker passes health, command, knowledge, and webhook
@@ -35,8 +42,7 @@ npx wrangler deploy --dry-run
 
 Explicit `/bf` or `/batfield` messages and photo captions are forwarded to the
 private `batfield-ingest` function, then acknowledged with a plain-text receipt.
-The Worker retains its current calculator and reference-search behavior for all
-other text. Capture routing requires the existing webhook secret, Dave's private
+Other messages follow the routes above. Capture routing requires the existing webhook secret, Dave's private
 chat, Dave as sender, and a non-bot sender. The private ingest function must be
 shipped and verified before deploying this forwarding capability.
 

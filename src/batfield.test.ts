@@ -13,6 +13,7 @@ async function transport(run:(calls:Array<{url:string;init?:RequestInit}>)=>Prom
   globalThis.fetch=async(input,init)=>{
     const url=String(input);calls.push({url,init});
     if(url.endsWith('/functions/v1/batfield-ingest'))return response(options.reply??saved,options.storageStatus??200);
+    if(url.endsWith('/functions/v1/minion?bot=gauge'))return response({ok:true});
     if(url.includes('/sendMessage'))return response({ok:options.telegramOk??true},options.telegramStatus??200);
     if(url.includes('/rest/v1/rpc/gauge_reference_search'))return response([]);
     throw new Error('Unexpected fixture request');
@@ -46,8 +47,8 @@ test('explicit photo caption forwards original update with service auth and send
     assert.equal(calls[1].init?.redirect,'error');
   });
 });
-test('plain photo preserves existing ignore behavior without touching capture or knowledge',async()=>{
-  await transport(async calls=>{const result=await worker.fetch(request({update_id:1,message:{...message(),text:undefined,photo:[{file_id:'photo'}]}}),env);assert.equal(result.status,200);assert.equal(calls.length,0);});
+test('plain photo goes to the brain and never to capture',async()=>{
+  await transport(async calls=>{const result=await worker.fetch(request({update_id:1,message:{...message(),text:undefined,photo:[{file_id:'photo'}]}}),env);assert.equal(result.status,200);assert.deepEqual(calls.map(c=>c.url),['https://example.supabase.co/functions/v1/minion?bot=gauge']);});
 });
 test('ordinary help, calculation and knowledge routes retain their existing behavior',async()=>{
   for(const text of ['/help','/offset 10 45','/ref pipe material']){

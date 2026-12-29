@@ -14,7 +14,7 @@ export interface CalcResult {
 
 export interface OffsetInput {
   rise: number;      // inches
-  run: number;       // inches
+  run: number;       // inches of room along the pipe
   angle?: number;    // degrees, default 45
 }
 
@@ -27,8 +27,38 @@ export interface RollingOffsetInput {
 
 export interface TakeoutInput {
   diameter: number;  // nominal pipe size (inches)
-  fittingType: '90' | '45' | 'tee' | 'cap' | 'coupling';
-  schedule?: number; // 40, 80, etc. default 40
+  fittingType: '90' | '45' | 'tee' | 'cap';
+}
+
+// ASME B16.9 butt-weld dimensions in inches: long-radius 90 and 45 center-to-end,
+// straight tee center-to-end, and standard cap length. The same for every schedule.
+const BUTT_WELD_TAKEOUTS: Record<string, Record<TakeoutInput['fittingType'], number>> = {
+  '0.5': { '90': 1.5, '45': 0.625, tee: 1, cap: 1 },
+  '0.75': { '90': 1.5, '45': 0.75, tee: 1.125, cap: 1 },
+  '1': { '90': 1.5, '45': 0.875, tee: 1.5, cap: 1.5 },
+  '1.25': { '90': 1.875, '45': 1, tee: 1.875, cap: 1.5 },
+  '1.5': { '90': 2.25, '45': 1.125, tee: 2.25, cap: 1.5 },
+  '2': { '90': 3, '45': 1.375, tee: 2.5, cap: 1.5 },
+  '2.5': { '90': 3.75, '45': 1.75, tee: 3, cap: 1.5 },
+  '3': { '90': 4.5, '45': 2, tee: 3.375, cap: 2 },
+  '4': { '90': 6, '45': 2.5, tee: 4.125, cap: 2.5 },
+  '6': { '90': 9, '45': 3.75, tee: 5.625, cap: 3.5 },
+  '8': { '90': 12, '45': 5, tee: 7, cap: 4 },
+  '10': { '90': 15, '45': 6.25, tee: 8.5, cap: 5 },
+  '12': { '90': 18, '45': 7.5, tee: 10, cap: 6 },
+};
+
+function solveOffset(offset: number, run: number, angle: number): { travel: number; advance: number; steps: string[] } {
+  if (!(offset > 0)) throw new Error('The offset has to be more than 0.');
+  if (!(angle > 0 && angle <= 90)) throw new Error('The fitting angle has to be between 0 and 90 degrees.');
+  const radians = (angle * Math.PI) / 180;
+  const travel = offset / Math.sin(radians);
+  const advance = angle === 90 ? 0 : offset / Math.tan(radians);
+  const spare = run - advance;
+  const steps = spare < -0.001
+    ? [`⚠️ Doesn't fit: ${angle}° fittings need ${advance.toFixed(3)} in of run and you have ${run} in`]
+    : [`Straight pipe left in the run = ${Math.max(0, spare).toFixed(3)} in`];
+  return { travel, advance, steps };
 }
 
 // ============================================================================
@@ -38,106 +68,65 @@ export interface TakeoutInput {
 export class PipefitterMath {
 
   /**
-   * Simple Offset Calculator
-   * Given rise and run, calculate travel length for any angle
-   * Formula: travel = offset / sin(angle)
-   * where offset = sqrt(rise² + run²) for simple offset
-   * For 45°: travel = offset × 1.414
+   * Simple offset. Rise and fitting angle set the travel; run is the room
+   * available along the pipe, so it only decides whether the offset fits.
    */
   static offset(input: OffsetInput): CalcResult {
     const { rise, run, angle = 45 } = input;
-    const offset = Math.sqrt(rise ** 2 + run ** 2);
-    const angleRad = (angle * Math.PI) / 180;
-    const travel = offset / Math.sin(angleRad);
-    const set = offset / Math.tan(angleRad);
-
+    const { travel, advance, steps } = solveOffset(rise, run, angle);
     return {
       value: travel,
-      unit: 'inches',
-      formula: `travel = offset / sin(${angle}°) where offset = √(rise² + run²)`,
+      unit: 'inches (center-to-center)',
+      formula: `travel = rise / sin(${angle}°)`,
       steps: [
-        `Offset = √(${rise}² + ${run}²) = √(${rise**2} + ${run**2}) = ${offset.toFixed(3)} in`,
-        `Travel = ${offset.toFixed(3)} / sin(${angle}°) = ${offset.toFixed(3)} / ${Math.sin(angleRad).toFixed(4)} = ${travel.toFixed(3)} in`,
-        `Set (advance) = ${offset.toFixed(3)} / tan(${angle}°) = ${set.toFixed(3)} in`,
-        `**Cut length = travel - (2 × takeouts)**`,
+        `Travel = ${rise} / sin(${angle}°) = ${travel.toFixed(3)} in`,
+        `Advance = ${rise} / tan(${angle}°) = ${advance.toFixed(3)} in`,
+        ...steps,
+        'Cut length = travel - both fitting takeouts',
       ],
       related: ['Use /takeout to get fitting takeouts for your pipe size'],
     };
   }
 
   /**
-   * Rolling Offset Calculator
-   * 3D offset: rise, run, and roll (lateral offset)
-   * True offset = √(rise² + run² + roll²)
-   * Travel = true offset / sin(angle)
+   * Rolling offset. Rise and roll are the two offsets; run is the room
+   * available along the pipe.
    */
   static rollingOffset(input: RollingOffsetInput): CalcResult {
     const { rise, run, roll, angle = 45 } = input;
-    const trueOffset = Math.sqrt(rise ** 2 + run ** 2 + roll ** 2);
-    const angleRad = (angle * Math.PI) / 180;
-    const travel = trueOffset / Math.sin(angleRad);
-
+    const trueOffset = Math.hypot(rise, roll);
+    const { travel, advance, steps } = solveOffset(trueOffset, run, angle);
     return {
       value: travel,
-      unit: 'inches',
-      formula: `travel = √(rise² + run² + roll²) / sin(${angle}°)`,
+      unit: 'inches (center-to-center)',
+      formula: `travel = √(rise² + roll²) / sin(${angle}°)`,
       steps: [
-        `True Offset = √(${rise}² + ${run}² + ${roll}²) = √(${rise**2} + ${run**2} + ${roll**2}) = ${trueOffset.toFixed(3)} in`,
+        `True offset = √(${rise}² + ${roll}²) = ${trueOffset.toFixed(3)} in`,
         `Travel = ${trueOffset.toFixed(3)} / sin(${angle}°) = ${travel.toFixed(3)} in`,
-        `Rolling Offset = √(rise² + roll²) = √(${rise**2} + ${roll**2}) = ${Math.sqrt(rise**2 + roll**2).toFixed(3)} in`,
+        `Advance = ${trueOffset.toFixed(3)} / tan(${angle}°) = ${advance.toFixed(3)} in`,
+        ...steps,
+        'Cut length = travel - both fitting takeouts',
       ],
-      related: ['For simple 2D offset, use /offset'],
+      related: ['For an offset in one plane, use /offset'],
     };
   }
 
-  /**
-   * Fitting Takeout Calculator
-   * Uses standard dimensions for common fittings
-   * Center-to-end dimensions based on nominal pipe size and schedule
-   */
+  /** Center-to-end takeout for butt-weld fittings, from the ASME B16.9 table. */
   static takeout(input: TakeoutInput): CalcResult {
-    const { diameter, fittingType, schedule = 40 } = {
-      ...input,
-      fittingType: input.fittingType.toLowerCase() as TakeoutInput['fittingType'],
-    };
-
-    // Standard takeout table (center-to-end, inches) — Schedule 40
-    // These are approximate; real world varies by manufacturer
-    const schedule40Takeouts: Record<string, Record<string, number>> = {
-      '0.5': { '90': 1.5, '45': 0.75, 'tee': 1.5, 'cap': 0.75, 'coupling': 0.5 },
-      '0.75': { '90': 1.5, '45': 0.88, 'tee': 1.5, 'cap': 0.75, 'coupling': 0.5 },
-      '1': { '90': 1.75, '45': 1.0, 'tee': 1.75, 'cap': 1.0, 'coupling': 0.5 },
-      '1.25': { '90': 2.25, '45': 1.25, 'tee': 2.25, 'cap': 1.25, 'coupling': 0.5 },
-      '1.5': { '90': 2.5, '45': 1.38, 'tee': 2.5, 'cap': 1.38, 'coupling': 0.5 },
-      '2': { '90': 3.0, '45': 1.75, 'tee': 3.0, 'cap': 1.75, 'coupling': 0.75 },
-      '2.5': { '90': 3.5, '45': 2.0, 'tee': 3.5, 'cap': 2.0, 'coupling': 0.75 },
-      '3': { '90': 4.0, '45': 2.25, 'tee': 4.0, 'cap': 2.25, 'coupling': 1.0 },
-      '4': { '90': 5.0, '45': 2.75, 'tee': 5.0, 'cap': 2.75, 'coupling': 1.0 },
-      '6': { '90': 7.5, '45': 4.0, 'tee': 7.5, 'cap': 4.0, 'coupling': 1.5 },
-      '8': { '90': 9.0, '45': 5.0, 'tee': 9.0, 'cap': 5.0, 'coupling': 2.0 },
-      '10': { '90': 11.0, '45': 6.0, 'tee': 11.0, 'cap': 6.0, 'coupling': 2.5 },
-      '12': { '90': 13.0, '45': 7.0, 'tee': 13.0, 'cap': 7.0, 'coupling': 3.0 },
-    };
-
-    const key = diameter.toString();
-    const takeout = schedule40Takeouts[key]?.[fittingType];
-
+    const { diameter, fittingType } = input;
+    const takeout = BUTT_WELD_TAKEOUTS[diameter.toString()]?.[fittingType];
     if (!takeout) {
-      throw new Error(`No takeout data for ${diameter}" ${fittingType} Schedule ${schedule}. Check /ref for manufacturer specs.`);
+      throw new Error(`No butt-weld takeout for ${diameter}" ${fittingType}. Check the manufacturer's sheet.`);
     }
-
-    // Schedule 80 adjustment (roughly 10-15% more for larger pipes)
-    const adjustedTakeout = schedule === 80 ? takeout * 1.12 : takeout;
-
+    const label = { '90': 'long-radius 90', '45': '45', tee: 'straight tee', cap: 'cap (overall length)' }[fittingType];
     return {
-      value: adjustedTakeout,
-      unit: 'inches (center-to-end)',
-      formula: `takeout = CTE for ${diameter}" ${fittingType} Sch ${schedule}`,
+      value: takeout,
+      unit: fittingType === 'cap' ? 'inches (length)' : 'inches (center-to-end)',
+      formula: `ASME B16.9 butt-weld ${label}, ${diameter}"`,
       steps: [
-        `Base CTE (Sch 40): ${takeout} in`,
-        schedule === 80 ? `Adjusted for Sch 80: ${takeout} × 1.12 = ${adjustedTakeout.toFixed(3)} in` : `Schedule 40 — no adjustment needed`,
-        `**For two fittings: total takeout = ${(adjustedTakeout * 2).toFixed(3)} in**`,
-        `**Cut length = center-to-center distance - total takeout**`,
+        ...(fittingType === 'cap' ? [] : [`Two of them: ${(takeout * 2).toFixed(3)} in`]),
+        'Cut length = center-to-center - takeouts - weld gaps',
+        'Butt-weld only. Threaded, socket-weld, grooved and short-radius fittings are different.',
       ],
       related: ['Use /offset to calculate travel length'],
     };
@@ -321,114 +310,6 @@ export class HVACMath {
 }
 
 // ============================================================================
-// TORQUE & PRESSURE
-// ============================================================================
-
-export class TorqueEngine {
-
-  /**
-   * Standard bolt torque table (ft-lb) — dry, unlubricated
-   * Source: ASME B31.1 / general industry standards
-   */
-  private static boltTorqueTable: Record<string, Record<string, number>> = {
-    '1/4': { '2': 4, '5': 6, '8': 8 },
-    '5/16': { '2': 8, '5': 12, '8': 17 },
-    '3/8': { '2': 15, '5': 23, '8': 31 },
-    '7/16': { '2': 24, '5': 36, '8': 49 },
-    '1/2': { '2': 37, '5': 55, '8': 75 },
-    '9/16': { '2': 53, '5': 79, '8': 107 },
-    '5/8': { '2': 73, '5': 110, '8': 150 },
-    '3/4': { '2': 128, '5': 192, '8': 260 },
-    '7/8': { '2': 205, '5': 308, '8': 420 },
-    '1': { '2': 305, '5': 458, '8': 625 },
-    '1-1/8': { '2': 430, '5': 645, '8': 880 },
-    '1-1/4': { '2': 595, '5': 890, '8': 1215 },
-    '1-1/2': { '2': 970, '5': 1455, '8': 1980 },
-  };
-
-  static boltTorque(diameter: string, grade: string): CalcResult {
-    const torque = this.boltTorqueTable[diameter]?.[grade];
-    if (!torque) {
-      throw new Error(`No torque data for ${diameter}" Grade ${grade}. Check /ref for spec.`);
-    }
-    return {
-      value: torque,
-      unit: 'ft-lb (dry, unlubricated)',
-      formula: `ASME B31.1 standard torque for ${diameter}" Grade ${grade}`,
-      steps: [
-        `Bolt: ${diameter}" diameter`,
-        `Grade: ${grade} (${grade === '2' ? 'low carbon' : grade === '5' ? 'medium carbon' : 'alloy steel'})`,
-        `Torque = ${torque} ft-lb`,
-        `**Lubricated bolts: reduce by 20%**`,
-        `**Always verify with project spec — this is reference only**`,
-      ],
-    };
-  }
-
-  /**
-   * Flange torque by NPS and class rating
-   * Approximate values — ALWAYS verify with project spec
-   */
-  static flangeTorque(nps: number, classRating: 150 | 300 | 600): CalcResult {
-    const table: Record<string, Record<string, number>> = {
-      '0.5': { '150': 15, '300': 20, '600': 25 },
-      '0.75': { '150': 20, '300': 30, '600': 40 },
-      '1': { '150': 30, '300': 45, '600': 60 },
-      '1.5': { '150': 45, '300': 70, '600': 90 },
-      '2': { '150': 60, '300': 90, '600': 120 },
-      '3': { '150': 90, '300': 135, '600': 180 },
-      '4': { '150': 120, '300': 180, '600': 240 },
-      '6': { '150': 180, '300': 270, '600': 360 },
-      '8': { '150': 240, '300': 360, '600': 480 },
-      '10': { '150': 300, '300': 450, '600': 600 },
-      '12': { '150': 360, '300': 540, '600': 720 },
-    };
-
-    const key = nps.toString();
-    const torque = table[key]?.[classRating.toString()];
-    if (!torque) {
-      throw new Error(`No flange torque data for ${nps}" Class ${classRating}.`);
-    }
-
-    return {
-      value: torque,
-      unit: 'ft-lb (approximate)',
-      formula: `Flange torque for ${nps}" NPS, Class ${classRating}`,
-      steps: [
-        `Nominal Pipe Size: ${nps}"`,
-        `Pressure Class: ${classRating}`,
-        `Reference Torque: ${torque} ft-lb`,
-        `**⚠ ALWAYS verify with ACCO project spec or flange manufacturer data**`,
-        `**Torque pattern: star/crisscross in 3 passes (30%, 60%, 100%)**`,
-      ],
-    };
-  }
-
-  /**
-   * Torque unit conversion
-   */
-  static convertTorque(value: number, from: 'ft-lb' | 'nm' | 'in-lb', to: 'ft-lb' | 'nm' | 'in-lb'): CalcResult {
-    const toNm: Record<string, number> = {
-      'ft-lb': 1.35582,
-      'nm': 1,
-      'in-lb': 0.112985,
-    };
-    const nm = value * toNm[from];
-    const result = nm / toNm[to];
-
-    return {
-      value: result,
-      unit: to,
-      formula: `${value} ${from} → ${to}`,
-      steps: [
-        `Convert to Nm: ${value} × ${toNm[from]} = ${nm.toFixed(3)} Nm`,
-        `Convert to ${to}: ${nm.toFixed(3)} / ${toNm[to]} = ${result.toFixed(3)} ${to}`,
-      ],
-    };
-  }
-}
-
-// ============================================================================
 // UNIT CONVERTER (General)
 // ============================================================================
 
@@ -530,14 +411,14 @@ export class GaugeCalculator {
       }
 
       // Takeout
-      const takeoutMatch = q.match(/\btakeout(?:\s+for)?\s+(\d+(?:\.\d+)?)(?:\s*(?:in|inch|inches|"))?\s+(90|45|tee|cap|coupling)/);
+      const takeoutMatch = q.match(/\btakeout(?:\s+for)?\s+(\d+(?:\.\d+)?)(?:\s*(?:in|inch|inches|"))?\s+(90|45|tee|cap)/);
       if (takeoutMatch) {
         const dia = parseFloat(takeoutMatch[1]);
         const type = takeoutMatch[2] as TakeoutInput['fittingType'];
         return { type: 'takeout', result: PipefitterMath.takeout({ diameter: dia, fittingType: type }) };
       }
       if (q.includes('takeout')) {
-        return { type: 'error', error: 'Usage: /takeout <diameter> <90|45|tee|cap|coupling>' };
+        return { type: 'error', error: 'Usage: /takeout <diameter> <90|45|tee|cap>' };
       }
 
       // PSI to head
@@ -580,28 +461,6 @@ export class GaugeCalculator {
       }
       if (q.includes('gpm') && q.includes('btu')) {
         return { type: 'error', error: 'Usage: gpm from <BTU/hr> [delta-T]' };
-      }
-
-      // Torque
-      const torqueMatch = q.match(/torque\s+(\d\/\d|\d+-?\d*\/\d+)\s+(?:grade\s+)?(\d)/);
-      if (torqueMatch) {
-        const dia = torqueMatch[1];
-        const grade = torqueMatch[2];
-        return { type: 'bolt_torque', result: TorqueEngine.boltTorque(dia, grade) };
-      }
-      if (q.includes('torque') && !q.includes('flange')) {
-        return { type: 'error', error: 'Usage: /torque <bolt diameter> <grade>' };
-      }
-
-      // Flange torque
-      const flangeMatch = q.match(/flange\s+(\d+(?:\.\d+)?)\s+(?:inch\s+)?(?:class\s+)?(\d+)/);
-      if (flangeMatch) {
-        const nps = parseFloat(flangeMatch[1]);
-        const cls = parseInt(flangeMatch[2]) as 150 | 300 | 600;
-        return { type: 'flange_torque', result: TorqueEngine.flangeTorque(nps, cls) };
-      }
-      if (q.includes('flange')) {
-        return { type: 'error', error: 'Usage: /flange <NPS> <150|300|600>' };
       }
 
       // Generic convert
